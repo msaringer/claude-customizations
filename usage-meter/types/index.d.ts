@@ -32,6 +32,14 @@ export type Git = {
   behind: number
 }
 
+/** The main conversation's prompt cache. */
+export type Cache = {
+  /** When it expires unless a request reads it first, in epoch milliseconds. */
+  expiresAt: number
+  /** How long it lives after each request. */
+  ttl: '5m' | '1h'
+}
+
 export type Mode = 'full' | 'compact' | 'off'
 
 declare module 'claude-code' {
@@ -42,6 +50,7 @@ declare module 'claude-code' {
       model: ModelInfo | null
       spend: Spend | null
       git: Git | null
+      cache: Cache | null
       mode: Mode
       now: number
     }

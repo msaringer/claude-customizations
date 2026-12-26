@@ -7,7 +7,7 @@
     {
       "name": "usage-meter",
       "source": "./usage-meter",
-      "description": "Coloured row under the prompt: model, git, context, tokens and cache hit rate, 5h reset countdown, turn and total cost"
+      "description": "Coloured row under the prompt: model, git, context, tokens and cache hit rate, cache expiry and 5h reset countdowns, turn and total cost"
     }
   ]
 }

@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Color, EngineInterface, Register } from 'claude-code'
 
-import type { Git, Measure, Mode, ModelInfo, Spend, Tokens } from '../types'
+import type { Cache, Git, Measure, Mode, ModelInfo, Spend, Tokens } from '../types'
 
 const ZERO: Tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, requests: 0 }
 const tokens = atom({ plugin: 'usage-meter', key: 'tokens' } as const, ZERO)
@@ -10,6 +10,7 @@ const model = atom({ plugin: 'usage-meter', key: 'model' } as const, null)
 const spend = atom({ plugin: 'usage-meter', key: 'spend' } as const, null)
 const git = atom({ plugin: 'usage-meter', key: 'git' } as const, null)
 const mode = atom({ plugin: 'usage-meter', key: 'mode' } as const, 'full')
+const cache = atom({ plugin: 'usage-meter', key: 'cache' } as const, null)
 const now = atom({ plugin: 'usage-meter', key: 'now' } as const, 0)
 
 const STORE_TOTAL = 'totalUsd'
@@ -37,10 +38,10 @@ const prettyModel = (id: string): string => {
   return `${family} ${m[2]}.${m[3]}${m[4] ? ` ${m[4]}` : ''}`
 }
 
-// 2h14m, 14m, <1m; null once the reset time has passed
-const countdown = (resetsAt: string | undefined, nowMs: number): string | null => {
-  if (!resetsAt || nowMs === 0) return null
-  const ms = Date.parse(resetsAt) - nowMs
+// 2h14m, 14m, <1m; null once the moment has passed
+const countdown = (atMs: number | undefined, nowMs: number): string | null => {
+  if (atMs === undefined || nowMs === 0) return null
+  const ms = atMs - nowMs
   if (!Number.isFinite(ms) || ms <= 0) return null
   const mins = Math.floor(ms / 60_000)
   if (mins < 1) return '<1m'
@@ -60,6 +61,13 @@ const costLevel = (n: number): Color => (n >= 20 ? 'error' : n >= 5 ? 'warning' 
 // cache hit rate: higher is better
 const hitLevel = (percent: number): Color =>
   percent >= 80 ? 'success' : percent >= 50 ? 'warning' : 'error'
+
+// time left on the prompt cache, as a share of its lifetime (1h or 5m):
+// amber in the last quarter, red in the last tenth
+const cacheLevel = (c: Cache, nowMs: number): Color => {
+  const share = (c.expiresAt - nowMs) / (c.ttl === '1h' ? 3_600_000 : 300_000)
+  return share > 0.25 ? 'success' : share > 0.1 ? 'warning' : 'error'
+}
 
 // ---------- data refreshers ----------
 
@@ -92,8 +100,14 @@ const refreshGit = async ($: EngineInterface): Promise<void> => {
   await update($, git, () => g)
 }
 
+// The clock, and the main conversation's prompt cache expiry read against it.
 const tick = async ($: EngineInterface): Promise<void> => {
   const t = await $.clock.now()
+  const p = (await $.session.usage()).promptCache
+  // no expiry: nothing cached yet, or caching is off
+  const c: Cache | null =
+    p?.expiresAt === undefined ? null : { expiresAt: p.expiresAt, ttl: p.ttl }
+  await update($, cache, () => c)
   await update($, now, () => t)
 }
 
@@ -212,6 +226,8 @@ export const register: Register = on => {
         requests: t.requests + 1,
       }))
     }
+    // each main-thread request restarts the prompt cache's lifetime
+    if (e.agentId === undefined) await tick($)
     return result
   })
 
@@ -267,6 +283,7 @@ export const register: Register = on => {
     const mi = await read($, model)
     const s = await read($, spend)
     const g = await read($, git)
+    const c = await read($, cache)
     const nowMs = await read($, now)
     const { Box, Text } = $.ui.resolve(e)
 
@@ -278,7 +295,8 @@ export const register: Register = on => {
     const hit = allIn > 0 ? Math.round((t.cacheRead / allIn) * 100) : 0
     const fiveHour = m.rateLimits.find(r => r.kind === 'five_hour')
     const others = isFull ? m.rateLimits.filter(r => r.kind !== 'five_hour') : []
-    const reset = countdown(fiveHour?.resetsAt, nowMs)
+    const reset = countdown(fiveHour?.resetsAt ? Date.parse(fiveHour.resetsAt) : undefined, nowMs)
+    const cacheLeft = countdown(c?.expiresAt, nowMs)
 
     return (
       <Box flexDirection="column">
@@ -316,6 +334,13 @@ export const register: Register = on => {
               <Text color={hitLevel(hit)}>{`${hit}%`}</Text>
               <Text dimColor> out </Text>
               <Text color="suggestion">{fmt(t.output)}</Text>
+            </Box>
+          ) : null}
+
+          {c ? (
+            <Box flexDirection="row">
+              <Text dimColor>cache </Text>
+              <Text color={cacheLevel(c, nowMs)}>{cacheLeft ?? 'cold'}</Text>
             </Box>
           ) : null}
 

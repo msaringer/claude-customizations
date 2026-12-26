@@ -29,10 +29,16 @@ const GIT = [
 ].join('\n')
 
 // Stand-ins for the engine beneath the mod.
-const engine = (on: Parameters<Parameters<typeof test>[1]>[1], store: Record<string, unknown>) => {
+type PromptCache = { isWarm: boolean; expiresAt?: number; ttl: '5m' | '1h' }
+
+const engine = (
+  on: Parameters<Parameters<typeof test>[1]>[1],
+  store: Record<string, unknown>,
+  promptCache?: PromptCache,
+) => {
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('command.register', () => ({ value: { command: 'meter' } }))
-  on('session.usage', () => ({ value: USAGE }))
+  on('session.usage', () => ({ value: { ...USAGE, promptCache } }))
   on('session.model', () => ({ value: 'claude-opus-5-5' }))
   on('session.cwd', () => ({ value: '/repo' }))
   on('clock.now', () => ({ value: NOW }))
@@ -88,3 +94,31 @@ test('/meter cycles to compact, then off, and remembers it', async ($, on) => {
   const bad = await $.command.run({ command: 'meter', args: 'loud' })
   expect(bad.text).toBe('Usage: /meter [full|compact|off] (now: off)')
 })
+
+const MIN = 60_000
+const CACHE_CASES: [string, PromptCache | undefined, string | undefined, string | undefined][] = [
+  ['fresh 1h', { isWarm: true, expiresAt: NOW + 42.5 * MIN, ttl: '1h' }, '42m', 'success'],
+  ['last quarter of 1h', { isWarm: true, expiresAt: NOW + 12 * MIN, ttl: '1h' }, '12m', 'warning'],
+  ['last tenth of 1h', { isWarm: true, expiresAt: NOW + 5 * MIN, ttl: '1h' }, '5m', 'error'],
+  ['fresh 5m', { isWarm: true, expiresAt: NOW + 4 * MIN, ttl: '5m' }, '4m', 'success'],
+  ['last minute', { isWarm: true, expiresAt: NOW + 20_000, ttl: '5m' }, '<1m', 'error'],
+  ['expired', { isWarm: false, expiresAt: NOW - MIN, ttl: '1h' }, 'cold', 'error'],
+  ['nothing cached', { isWarm: false, ttl: '1h' }, undefined, undefined],
+  ['before the first response', undefined, undefined, undefined],
+]
+
+for (const [name, promptCache, label, color] of CACHE_CASES) {
+  test(`cache countdown: ${name}`, async ($, on) => {
+    engine(on, { mode: 'compact' }, promptCache)
+    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+    const ui = await $.ui.mount({ ...HINT, surface: 'terminal' })
+    const heading = await ui.find({ type: 'Text', text: /^cache $/ })
+    expect(heading?.text).toBe(label === undefined ? undefined : 'cache ')
+    if (label !== undefined) {
+      const left = await ui.find({ type: 'Text', text: new RegExp(`^${label}$`) })
+      expect(left?.text).toBe(label)
+      expect(left?.props.color).toBe(color)
+    }
+    await ui.unmount()
+  })
+}
